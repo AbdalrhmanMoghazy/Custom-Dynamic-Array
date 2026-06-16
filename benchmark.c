@@ -1,19 +1,3 @@
-/*
- * benchmark.c
- *
- * Compares CustomArray (C) performance against std::vector (C++).
- *
- * Because std::vector lives in C++, this file drives the C side only.
- * The C++ side is in benchmark_cpp.cpp.  Both write their results to
- * stdout in the same format so the shell script bench_run.sh can collect
- * and compare them.
- *
- * Compile & run:
- *   gcc  -O2 -o bench_c   benchmark.c   custom_array.c -lpthread
- *   g++  -O2 -o bench_cpp benchmark_cpp.cpp
- *   ./bench_run.sh          (or run both manually and compare)
- */
-
 #include "custom_array.h"
 
 #include <stdio.h>
@@ -114,9 +98,6 @@ static void bench_mixed(void)
     freeArray(&arr);
 }
 
-/* -----------------------------------------------------------------------
- * main
- * ----------------------------------------------------------------------- */
 int main(void)
 {
     printf("=== CustomArray (C) Benchmark  [N=%d] ===\n", BENCH_N);
@@ -124,6 +105,5 @@ int main(void)
     bench_access();
     bench_delete();
     bench_mixed();
-    printf("==========================================\n");
     return 0;
 }

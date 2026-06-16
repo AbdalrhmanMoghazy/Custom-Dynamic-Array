@@ -1,12 +1,3 @@
-/*
- * benchmark_cpp.cpp
- *
- * std::vector side of the benchmark.
- * Mirrors benchmark.c exactly so the numbers are directly comparable.
- *
- * Compile:  g++ -O2 -o bench_cpp benchmark_cpp.cpp
- */
-
 #include <vector>
 #include <cstdio>
 #include <ctime>
@@ -80,6 +71,5 @@ int main()
     bench_access();
     bench_delete();
     bench_mixed();
-    printf("============================================\n");
     return 0;
 }

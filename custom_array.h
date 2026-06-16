@@ -4,32 +4,18 @@
 #include <stddef.h>
 #include <pthread.h>
 
-/* -----------------------------------------------------------------------
- * Error codes
- * ----------------------------------------------------------------------- */
 #define CA_OK               0
 #define CA_ERR_OOM          1   /* out of memory                */
 #define CA_ERR_OUT_OF_RANGE 2   /* index out of bounds          */
 #define CA_ERR_EMPTY        3   /* operation on empty array     */
 #define CA_ERR_NULL         4   /* NULL pointer passed in       */
 
-/* -----------------------------------------------------------------------
- * Growth factor: when we need more room we double the capacity.
- * Shrink threshold: if size < capacity/4 we halve the capacity.
- * These are compile-time constants so they are easy to tweak.
- * ----------------------------------------------------------------------- */
-#define CA_GROWTH_FACTOR  2
-#define CA_SHRINK_FACTOR  4
+#define CA_GROWTH_FACTOR  2     /* when we need more room we double the capacity */
+#define CA_SHRINK_FACTOR  4     /* Shrink threshold: if size < capacity/4 we halve the capacity */
 #define CA_MIN_CAPACITY   4     /* never shrink below this      */
 
-/* -----------------------------------------------------------------------
- * Memory pool
- *
- * We keep a tiny slab of pre-allocated blocks for small/frequent
- * allocations.  Each block is POOL_BLOCK_SIZE bytes.
- * When a block is not in use, 'used' is 0.
- * ----------------------------------------------------------------------- */
-#define POOL_BLOCK_SIZE  64
+
+#define POOL_BLOCK_SIZE  64     /* Memory Pool      */
 #define POOL_BLOCK_COUNT 16
 
 typedef struct {

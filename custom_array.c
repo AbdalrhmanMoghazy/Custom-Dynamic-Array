@@ -1,16 +1,3 @@
-/*
- * custom_array.c
- *
- * A memory-optimised dynamic array in pure C (C89/C90).
- *
- * Design decisions (kept intentionally simple):
- *  - Capacity doubles on growth and halves when size < capacity/4.
- *  - A small memory pool handles tiny allocations (see MemoryPool in header).
- *  - A single pthread_mutex_t guards every public operation (thread safety).
- *  - All errors are logged to "errors.log" with a timestamp.
- *  - No external libraries beyond the standard C library and pthreads.
- */
-
 #include "custom_array.h"
 
 #include <stdio.h>
@@ -18,11 +5,12 @@
 #include <string.h>
 #include <time.h>
 
-/* -----------------------------------------------------------------------
- * Internal helpers – NOT part of the public API
- * ----------------------------------------------------------------------- */
-
-/* Write a timestamped error line to "errors.log". */
+/*
+ * @parameter: err     - the error code to log (e.g. CA_ERR_OOM)
+ * @parameter: context - a string describing where the error happened
+ * @return:    void
+ * @description: Writes a timestamped error line to "errors.log". If the file cannot be opened, the function does nothing.
+ */
 void ca_log_error(int err, const char *context)
 {
     FILE  *f;
@@ -34,12 +22,19 @@ void ca_log_error(int err, const char *context)
 
     f = fopen("errors.log", "a");
     if (f == NULL)
-        return; /* can't log – nothing we can do */
+        return; /* can't log */
 
     fprintf(f, "[%s] ERROR %d (%s) – %s\n",
             time_buf, err, ca_strerror(err), context ? context : "");
     fclose(f);
 }
+
+/*
+ * @parameter: err - the error code (e.g. CA_ERR_OOM)
+ * @return:    a constant string describing the error in English
+ * @description: Converts an error code into a string.
+ *               Returns "unknown error" for any unrecognised code.
+ */
 
 const char *ca_strerror(int err)
 {
@@ -53,14 +48,13 @@ const char *ca_strerror(int err)
     }
 }
 
-/* -----------------------------------------------------------------------
- * Memory pool helpers
- * ----------------------------------------------------------------------- */
-
 /*
- * Try to grab a free block from the pool.
- * Returns a pointer to POOL_BLOCK_SIZE bytes, or NULL if no block is free.
+ * @parameter: pool - pointer to the MemoryPool inside the CustomArray struct
+ * @return:    pointer to a free 64-byte block, or NULL if all blocks are taken
+ * @description: Scans the pool for the first free block, marks it as used,
+ *               and returns it. Falls back to NULL if the pool is exhausted.
  */
+
 static void *pool_alloc(MemoryPool *pool)
 {
     int i;
@@ -70,14 +64,17 @@ static void *pool_alloc(MemoryPool *pool)
             return pool->blocks[i].data;
         }
     }
-    return NULL; /* pool exhausted */
+    return NULL; /* pool Not available */
 }
 
 /*
- * Return a block to the pool.
- * If 'ptr' doesn't belong to this pool we just ignore it (it came from
- * malloc and will be freed by the caller).
+ * @parameter: pool - pointer to the MemoryPool inside the CustomArray struct
+ * @parameter: ptr  - the pointer we want to return to the pool
+ * @return:    1 if the pointer belonged to the pool and was freed, 0 if not
+ * @description: Checks if ptr came from the pool by comparing addresses.
+ *               If it matches, marks that block as free so it can be reused.
  */
+
 static int pool_free(MemoryPool *pool, void *ptr)
 {
     int i;
@@ -90,34 +87,55 @@ static int pool_free(MemoryPool *pool, void *ptr)
     return 0; /* not a pool pointer */
 }
 
-/* -----------------------------------------------------------------------
- * Internal resize
- *
- * Called without the lock held (locking is done in the public functions).
- * new_cap must be >= CA_MIN_CAPACITY.
- * ----------------------------------------------------------------------- */
+/*
+ * @parameter: array   - pointer to the CustomArray to resize
+ * @parameter: new_cap - the new capacity to resize to
+ * @return:    CA_OK on success, CA_ERR_OOM if allocation fails
+ * @description: Resizes the internal buffer to new_cap slots.
+ *               Handles both pool pointers and heap pointers correctly.
+ */
+
 static int resize(CustomArray *array, size_t new_cap)
 {
     int *tmp;
-
+    int  from_pool;
+ 
     if (new_cap < CA_MIN_CAPACITY)
         new_cap = CA_MIN_CAPACITY;
-
-    /* realloc handles both grow and shrink */
-    tmp = (int *)realloc(array->data, new_cap * sizeof(int));
-    if (tmp == NULL) {
-        ca_log_error(CA_ERR_OOM, "resize: realloc failed");
-        return CA_ERR_OOM;
+ 
+    from_pool = pool_free(&array->pool, array->data);
+ 
+    if (from_pool) {
+        /* Pool pointer: allocate fresh heap memory and copy data across. */
+        tmp = (int *)malloc(new_cap * sizeof(int));
+        if (tmp == NULL) {
+            ca_log_error(CA_ERR_OOM, "resize: malloc failed after pool release");
+            array->data = NULL; /* block already released; avoid dangling ptr */
+            return CA_ERR_OOM;
+        }
+        memcpy(tmp, array->data, array->size * sizeof(int));
+    } else {
+        /* Normal heap pointer — realloc handles both grow and shrink. */
+        tmp = (int *)realloc(array->data, new_cap * sizeof(int));
+        if (tmp == NULL) {
+            ca_log_error(CA_ERR_OOM, "resize: realloc failed");
+            return CA_ERR_OOM;
+        }
     }
-
+ 
     array->data     = tmp;
     array->capacity = new_cap;
     return CA_OK;
 }
 
-/* -----------------------------------------------------------------------
- * Public API implementation
- * ----------------------------------------------------------------------- */
+
+/*
+ * @parameter: array            - pointer to an uninitialised CustomArray struct
+ * @parameter: initial_capacity - how many elements to allocate room for upfront
+ * @return:    CA_OK on success, CA_ERR_NULL if array is NULL, CA_ERR_OOM if allocation fails
+ * @description: Sets up the array, allocates the initial buffer, and initialises
+ *               the mutex. Must be called before any other function.
+ */
 
 int initArray(CustomArray *array, size_t initial_capacity)
 {
@@ -125,29 +143,36 @@ int initArray(CustomArray *array, size_t initial_capacity)
         ca_log_error(CA_ERR_NULL, "initArray: array pointer is NULL");
         return CA_ERR_NULL;
     }
-
+ 
     /* Zero the whole struct so pool blocks start as 'unused'. */
     memset(array, 0, sizeof(CustomArray));
-
+ 
     if (initial_capacity < CA_MIN_CAPACITY)
         initial_capacity = CA_MIN_CAPACITY;
-
-    array->data = (int *)malloc(initial_capacity * sizeof(int));
+ 
+    /* if the requested allocation fits inside one pool block, grab it from the pool instead of calling malloc. 
+     *This avoids heap overhead for small arrays that never grow beyond POOL_BLOCK_SIZE bytes.
+     */
+    if (initial_capacity * sizeof(int) <= POOL_BLOCK_SIZE) {
+        array->data = (int *)pool_alloc(&array->pool);
+    }
+ 
+    /* Fall back to malloc if pool is full or allocation is too large. */
+    if (array->data == NULL) {
+        array->data = (int *)malloc(initial_capacity * sizeof(int));
+    }
+ 
     if (array->data == NULL) {
         ca_log_error(CA_ERR_OOM, "initArray: initial malloc failed");
         array->last_error = CA_ERR_OOM;
         return CA_ERR_OOM;
     }
-
+ 
     array->size       = 0;
     array->capacity   = initial_capacity;
     array->last_error = CA_OK;
-
-    /*
-     * PTHREAD_MUTEX_ERRORCHECK helps catch double-lock bugs during
-     * development; switch to PTHREAD_MUTEX_DEFAULT for production if
-     * you need maximum speed.
-     */
+ 
+    /* PTHREAD_MUTEX_ERRORCHECK helps catch double-lock bugs during development */
     {
         pthread_mutexattr_t attr;
         pthread_mutexattr_init(&attr);
@@ -155,11 +180,17 @@ int initArray(CustomArray *array, size_t initial_capacity)
         pthread_mutex_init(&array->lock, &attr);
         pthread_mutexattr_destroy(&attr);
     }
-
+ 
     return CA_OK;
 }
 
-/* -----------------------------------------------------------------------*/
+/*
+ * @parameter: array   - pointer to an initialised CustomArray
+ * @parameter: element - the integer value to add
+ * @return:    CA_OK on success, CA_ERR_NULL if array is NULL, CA_ERR_OOM if resize fails
+ * @description: Appends element to the end of the array, growing the buffer
+ *               if needed. Thread-safe.
+ */
 
 int insertElement(CustomArray *array, int element)
 {
@@ -198,8 +229,13 @@ int insertElement(CustomArray *array, int element)
     return CA_OK;
 }
 
-/* -----------------------------------------------------------------------*/
-
+/*
+ * @parameter: array - pointer to an initialised CustomArray
+ * @parameter: index - position of the element to remove (0-based)
+ * @return:    CA_OK on success, CA_ERR_NULL, CA_ERR_EMPTY, or CA_ERR_OUT_OF_RANGE on failure
+ * @description: Removes the element at index and shifts all elements after it
+ *               one position left. Shrinks the buffer automatically if needed.
+ */
 int deleteElement(CustomArray *array, size_t index)
 {
     int err = CA_OK;
@@ -225,29 +261,17 @@ int deleteElement(CustomArray *array, size_t index)
         return CA_ERR_OUT_OF_RANGE;
     }
 
-    /*
-     * Compact: shift everything after 'index' one position to the left.
-     * memmove is safe even when src/dst overlap.
-     */
     memmove(&array->data[index],
             &array->data[index + 1],
             (array->size - index - 1) * sizeof(int));
 
     array->size--;
 
-    /*
-     * Shrink the buffer if we're using less than 25 % of it.
-     * This is our "garbage collection" step – it reclaims unused memory
-     * without waiting for freeArray().
-     */
     if (array->size > 0 && array->size < array->capacity / CA_SHRINK_FACTOR) {
         size_t new_cap = array->capacity / CA_GROWTH_FACTOR;
         err = resize(array, new_cap);
         if (err != CA_OK) {
-            /*
-             * Shrink failure is non-fatal – we still removed the element,
-             * so report success but log the issue.
-             */
+
             ca_log_error(err, "deleteElement: shrink resize failed (non-fatal)");
             err = CA_OK;
         }
@@ -258,7 +282,13 @@ int deleteElement(CustomArray *array, size_t index)
     return err;
 }
 
-/* -----------------------------------------------------------------------*/
+/*
+ * @parameter: array - pointer to an initialised CustomArray
+ * @parameter: index - position of the element to read 
+ * @return:    the integer value at index, or 0 on error (check array->last_error)
+ * @description: Returns the element at the given index without removing it.
+ *               Sets array->last_error to CA_ERR_OUT_OF_RANGE if index is invalid.
+ */
 
 int getElement(CustomArray *array, size_t index)
 {
@@ -285,29 +315,35 @@ int getElement(CustomArray *array, size_t index)
     return value;
 }
 
-/* -----------------------------------------------------------------------*/
+/* 
+ * @parameter: array - pointer to an initialised CustomArray
+ * @return:    void
+ * @description: Frees all memory held by the array and destroys the mutex.
+ *               Safe to call on a NULL pointer or an already-freed array.
+ */
 
 void freeArray(CustomArray *array)
 {
     if (array == NULL)
         return;
-
+ 
     pthread_mutex_lock(&array->lock);
-
+ 
     if (array->data != NULL) {
-        /*
-         * Clear the buffer before freeing – this wipes any leftover data,
-         * making use-after-free bugs more visible in tests and preventing
-         * accidental information leaks.
-         */
+        /* Clear the buffer before freeing */
         memset(array->data, 0, array->capacity * sizeof(int));
-        free(array->data);
+ 
+        /* Return to pool if it came from there, otherwise free normally. */
+        if (!pool_free(&array->pool, array->data)) {
+            free(array->data);
+        }
+ 
         array->data = NULL;
     }
-
+ 
     array->size     = 0;
     array->capacity = 0;
-
+ 
     pthread_mutex_unlock(&array->lock);
     pthread_mutex_destroy(&array->lock);
 }
